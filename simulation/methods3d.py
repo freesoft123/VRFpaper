@@ -3,8 +3,6 @@
 
 import numpy as np
 
-from env3d import GOAL, opening_bounds, opening_center, wall_distance
-
 
 def unit(v):
     n = np.linalg.norm(v)
@@ -22,12 +20,15 @@ def rot_about(v, axis, deg):
 def vr_step(pos, obs, cfg):
     """Paper method, 3D form (current manuscript, revised 2026-10-03).
 
-    V_xi = P_cur - P_oi                       (2.2 步骤1，已修正符号)
-    基础式 : F_repi = V_xi / r_xi^3            (2.2 步骤3 三维)
-    改进式 : F_repi = V_xi / (r_xi * (r_xi - lam*r_min)^2)   (2.3 改进式 三维，已修改)
+    V_xi = P_cur - P_oi                       (Eq. 2.2, step 1; sign corrected)
+    Basic form:     F_repi = V_xi / r_xi^3   (Eq. 2.2, step 3; 3D form)
+    Improved form:  F_repi = V_xi / (r_xi * (r_xi - lam*r_min)^2)
+                                               (Eq. 2.3; revised 3D form)
 
-    formula="new3d" 用当前稿件的三维改进式；"old" 保留修改前的 r^2*(r-lam*rmin) 形式。
-    sign=+1 : V = P_cur - P_oi（斥力方向）；sign=-1 : 稿件早期字面式 V = P_oi - P_cur。
+    formula="new3d" uses the revised 3D formulation in the current manuscript.
+    formula="old" retains the previous r^2*(r-lam*rmin) denominator.
+    sign=+1 defines V = P_cur - P_oi, i.e. the repulsive-force direction.
+    sign=-1 retains the earlier literal vector direction V = P_oi - P_cur.
     """
     V = (pos - obs) if cfg.get("sign", 1) > 0 else (obs - pos)
     r = np.linalg.norm(V, axis=1)
@@ -46,21 +47,7 @@ def vr_step(pos, obs, cfg):
     return unit(F)
 
 
-def sim_vr(start, obs, cfg, max_steps):
-    pos = np.array(start, float)
-    path = [pos.copy()]
-    for _ in range(max_steps):
-        d = vr_step(pos, obs, cfg)
-        if not np.any(d):
-            return dict(path=np.array(path), status="stalled")
-        pos = pos + cfg["L"] * d
-        path.append(pos.copy())
-        if pos[0] >= cfg["stop_x"]:
-            return dict(path=np.array(path), status="crossed")
-    return dict(path=np.array(path), status="max_steps")
-
-
-def ref5_step(pos, goal, obs, cfg):
+def SOPC_APF_step(pos, goal, obs, cfg):
     """Reference [5] SOPC-APF, 3D generalisation of the deflection rule."""
     d = obs - pos
     r = np.linalg.norm(d, axis=1)
@@ -109,21 +96,6 @@ def ref5_step(pos, goal, obs, cfg):
     return F
 
 
-def sim_ref5(start, obs, cfg, max_steps):
-    pos = np.array(start, float)
-    path = [pos.copy()]
-    for _ in range(max_steps):
-        F = ref5_step(pos, GOAL, obs, cfg)
-        n = np.linalg.norm(F)
-        if n < 1e-12:
-            return dict(path=np.array(path), status="stalled")
-        pos = pos + cfg["L"] * F / n
-        path.append(pos.copy())
-        if pos[0] >= cfg["stop_x"]:
-            return dict(path=np.array(path), status="crossed")
-    return dict(path=np.array(path), status="max_steps")
-
-
 _SPHERE = None
 
 
@@ -139,7 +111,7 @@ def sphere_dirs(n=256):
     return _SPHERE
 
 
-def ref9_step(pos, goal, obs, cfg, state):
+def RV_APF_step(pos, goal, obs, cfg, state):
     xa = unit(goal - pos)
     d = pos - obs
     r = np.linalg.norm(d, axis=1)
@@ -188,38 +160,3 @@ def ref9_step(pos, goal, obs, cfg, state):
     return F
 
 
-def sim_ref9(start, obs, cfg, max_steps):
-    pos = np.array(start, float)
-    path = [pos.copy()]
-    state = {"wp": None}
-    for _ in range(max_steps):
-        F = ref9_step(pos, GOAL, obs, cfg, state)
-        n = np.linalg.norm(F)
-        if n < 1e-12:
-            return dict(path=np.array(path), status="stalled")
-        pos = pos + cfg["delta"] * F / n
-        path.append(pos.copy())
-        if pos[0] >= cfg["stop_x"]:
-            return dict(path=np.array(path), status="crossed")
-    return dict(path=np.array(path), status="max_steps")
-
-
-def evaluate(path, gap, rects, r_safe=0.5):
-    zmin, zmax, ymin, ymax = opening_bounds(gap)
-    c = opening_center(gap)
-    for i in range(1, len(path)):
-        if path[i - 1][0] < 20.0 <= path[i][0]:
-            t = (20.0 - path[i - 1][0]) / max(path[i][0] - path[i - 1][0], 1e-12)
-            p = path[i - 1] + t * (path[i] - path[i - 1])
-            sub = np.vstack([path[:i], [p]])
-            clear = float(min(wall_distance(q, rects) for q in sub))
-            inside = (zmin - 1e-9) <= p[2] <= (zmax + 1e-9) and ymin - 1e-9 <= p[1] <= ymax + 1e-9
-            dev = None if not inside else float(np.hypot(p[1] - c[0], p[2] - c[1]))
-            return dict(escaped=bool(inside), collision=bool(clear < r_safe),
-                        dev=None if dev is None else round(dev, 3),
-                        steps=len(sub) - 1, min_clear=round(clear, 3),
-                        y_cross=round(float(p[1]), 3), z_cross=round(float(p[2]), 3))
-    clear = float(min(wall_distance(q, rects) for q in path))
-    return dict(escaped=False, collision=bool(clear < r_safe), dev=None,
-                steps=len(path) - 1, min_clear=round(clear, 3),
-                y_cross=None, z_cross=None)
