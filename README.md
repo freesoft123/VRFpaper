@@ -2,7 +2,7 @@
 
 This repository contains the simulation code, input configurations, benchmark
 results, and escape animations for the manuscript
-*A Vector Repulsive-Force-Based Planning Method for Robot Escape from U-Shaped
+*Vector Repulsive-Force Planning Method for Robot Escape from U-Shaped
 Enclosures*. It addresses local planning inside a U-shaped enclosure and
 compares several artificial potential field (APF) planners in 2D and 3D scenes.
 
