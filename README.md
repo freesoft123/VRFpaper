@@ -33,17 +33,7 @@ Two kinematic categories are evaluated:
 - **Nonholonomic models:** the 2D simplified bicycle model and the 3D yaw-pitch
   nonholonomic model (3D-YPN).
 
-## Scenarios
-
-| Rectangular enclosure (2D) | Hexagonal enclosure (2D) |
-| --- | --- |
-| ![Rectangular 2D scenario](simulation_bicycle/outputs/scenario_figures/fig_rect_sim_scene.png) | ![Hexagonal 2D scenario](simulation_bicycle/outputs/scenario_figures/fig_hexagon_sim_scene.png) |
-
-| Cuboid enclosure (3D) | Hexagonal-frustum enclosure (3D) |
-| --- | --- |
-| ![Cuboid 3D scenario](simulation_bicycle/outputs/scenario_figures/fig13_cuboid_3d_scene.png) | ![Hexagonal-frustum 3D scenario](simulation_bicycle/outputs/scenario_figures/fig14_hex_frustum_3d_scene.png) |
-
-### Single-start escape animations at a 5 m opening
+## Single-start escape animations at a 5 m opening
 
 Each animation uses VRF-APF, a 5 m opening, and the first of the 100 randomized
 start positions. The two panels compare the holonomic and nonholonomic models
@@ -112,7 +102,6 @@ The archived data contain the following VRF-APF safe-escape counts:
 ```text
 APF_Paper/
 |-- README.md
-|-- requirements.txt
 `-- simulation_bicycle/
     |-- five_methods_goal_sim.py             # 2D five-method benchmark
     |-- three_d_five_methods_goal_sim.py     # 3D five-method benchmark
@@ -129,13 +118,11 @@ APF_Paper/
     |-- polyhedron_experiment.py             # Polyhedron utilities and starts
     |-- cuboid_square_opening.py             # Cuboid scene construction
     |-- make_readme_escape_animations.py     # README animation generator
-    |-- validate_results.py                  # Result-schema and consistency checks
     |-- data/
     |   |-- mc_random100.json                # 2D rectangle starts
     |   `-- hexagon_results.json             # 2D hexagon starts and geometry
     `-- outputs/
         |-- polyhedron_results.json          # 3D start positions
-        |-- scenario_figures/                # README scenario images
         |-- escape_animations/               # README GIFs
         |-- five_methods_goals_all_gaps/
         |   |-- five_methods_goals_results.json
@@ -152,7 +139,8 @@ Python 3.9.6. The benchmark uses POSIX `fork` multiprocessing.
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install -r requirements.txt
+python -m pip install numpy==2.0.2 matplotlib==3.9.4
+python -m pip install Pillow==11.3.0 python-docx==1.2.0
 ```
 
 ## Usage
@@ -179,16 +167,6 @@ python simulation_bicycle/three_d_five_methods_goal_sim.py \
 ```bash
 python simulation_bicycle/make_readme_escape_animations.py
 ```
-
-### Result validation
-
-```bash
-python simulation_bicycle/validate_results.py
-```
-
-The validation checks the 40,000 per-run records in each dimension, the 400
-aggregate rows in each dimension, the manuscript geometry and model labels,
-aggregate consistency, and the 80,000-run total.
 
 ## Data
 
