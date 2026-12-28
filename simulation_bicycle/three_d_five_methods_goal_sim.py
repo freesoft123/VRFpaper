@@ -3,8 +3,8 @@
 
 Geometry and random starts match Figures 13 and 14 in the manuscript. Goals
 match Tables 5 and 6. Four square opening widths, five methods, and both
-holonomic and 3D yaw-pitch nonholonomic (3D-YPN) kinematics are evaluated
-for each goal.
+holonomic and 3D yaw--pitch nonholonomic (3D-YPN) kinematics are evaluated for
+each goal.
 """
 
 from __future__ import annotations
@@ -26,17 +26,17 @@ if str(SIM_DIR) not in sys.path:
     sys.path.insert(0, str(SIM_DIR))
 
 import methods3d as M3  # noqa: E402
-import hex_frustum_geometry as H  # noqa: E402
+import polyhedron_experiment as P  # noqa: E402
 from bicycle_2d_4methods import (  # noqa: E402
     K_ATTR,
     K_DIST,
     K_INER,
     K_REP,
     T_INERTIA,
-    DIT_APF_attractive,
+    ref11_attractive,
     update_coeffs,
 )
-from cuboid_geometry import build_cuboid  # noqa: E402
+from cuboid_square_opening import build_cuboid  # noqa: E402
 
 GAPS = (3.0, 5.0, 8.0, 10.0)
 N_START = 100
@@ -50,8 +50,8 @@ STEER_RATE_MAX = 2.0 * math.pi
 PITCH_STEER_MAX = math.pi / 4.0
 PITCH_STEER_RATE_MAX = 2.0 * math.pi
 GAMMA_MAX = math.pi / 2.0 - 1.0e-3
-R_SAFE = H.R_SAFE
-SPACING = H.SPACING
+R_SAFE = P.R_SAFE
+SPACING = P.SPACING
 
 METHODS = ("SOPC-APF", "DIT-APF", "RV-APF", "SA-MAPF", "VRF-APF")
 MODELS = ("Holonomic", "3D-YPN")
@@ -79,7 +79,7 @@ HEX_GOALS = np.asarray(
 )
 GOALS = {"cuboid": CUBOID_GOALS, "hex_frustum": HEX_GOALS}
 
-SOPC_APF_CONFIG = dict(
+REF5 = dict(
     ks=15.0,
     alpha=1.1,
     M=2.0,
@@ -89,7 +89,7 @@ SOPC_APF_CONFIG = dict(
     rs=0.5,
     L=0.1,
 )
-RV_APF_CONFIG = dict(
+REF9 = dict(
     delta=0.1,
     p0=1.5,
     gamma=2.02,
@@ -138,7 +138,7 @@ def build_context(geometry, gap):
         side = faces[opening_index]
         starts = _START_DATA["cuboid"]
     elif geometry == "hex_frustum":
-        faces = H.build_polyhedron()
+        faces = P.build_polyhedron()
         side = max(faces[2:], key=lambda face: face.area)
         starts = _START_DATA["hex_frustum"]
     else:
@@ -167,8 +167,7 @@ def build_context(geometry, gap):
 def initialize_contexts(geometries=GEOMETRIES, gaps=GAPS):
     global _CONTEXTS
     _START_DATA["cuboid"] = cuboid_starts()
-    starts_path = SIM_DIR / "data" / "appendix_b_hex_frustum_starts.json"
-    with open(starts_path, encoding="utf-8") as handle:
+    with open(P.OUT + "/polyhedron_results.json", encoding="utf-8") as handle:
         _START_DATA["hex_frustum"] = np.asarray(json.load(handle)["starts"], float)
     _CONTEXTS = {
         (geometry, float(gap)): build_context(geometry, float(gap))
@@ -197,8 +196,8 @@ class HolonomicRobot3D:
         return True, self.heading
 
 
-class SimplifiedBicycle3D:
-    kind = "bicycle"
+class YawPitchNonholonomic3D:
+    kind = "3d-ypn"
 
     def __init__(self, start):
         self.pos = np.asarray(start, float).copy()
@@ -298,8 +297,13 @@ class SimplifiedBicycle3D:
         return True, direction_after
 
 
+# Backward-compatible name for older local analysis scripts. New code and
+# result files use the manuscript terminology "3D-YPN".
+SimplifiedBicycle3D = YawPitchNonholonomic3D
+
+
 def clearance(point, context):
-    return H.clearance(
+    return P.clearance(
         np.asarray(point, float),
         context["faces"],
         side=context["side"],
@@ -340,7 +344,7 @@ def detect_local_minimum_3d(position, positions, headings):
     return False, None
 
 
-def DIT_APF_repulsive_3d(position, obstacles, k_rep, k_dist, heading):
+def ref11_repulsive_3d(position, obstacles, k_rep, k_dist, heading):
     delta = position[None, :] - obstacles
     distance = np.maximum(np.linalg.norm(delta, axis=1), 1.0e-9)
     effective = distance - 0.1
@@ -374,7 +378,7 @@ def DIT_APF_repulsive_3d(position, obstacles, k_rep, k_dist, heading):
     return repulsive, tangential
 
 
-def DIT_APF_inertia_3d(velocity_history, gain, position, goal):
+def ref11_inertia_3d(velocity_history, gain, position, goal):
     if not velocity_history:
         return np.zeros(3)
     inertia = np.mean(velocity_history, axis=0) * gain
@@ -509,15 +513,15 @@ def force_dit(position, goal, obstacles, state, heading):
         if state["virtual"]
         else obstacles
     )
-    repulsive, tangential = DIT_APF_repulsive_3d(
+    repulsive, tangential = ref11_repulsive_3d(
         position,
         all_obstacles,
         state["k_rep"],
         state["k_dist"],
         heading,
     )
-    attractive = DIT_APF_attractive(position, goal, state["k_attr"])
-    inertia = DIT_APF_inertia_3d(
+    attractive = ref11_attractive(position, goal, state["k_attr"])
+    inertia = ref11_inertia_3d(
         state["vel_hist"],
         state["k_inertia"],
         position,
@@ -651,11 +655,11 @@ def method_force(method, position, goal, context, robot, state):
     obstacles = context["obstacles"]
     heading = robot.heading if robot.kind == "holonomic" else robot.heading_vector()
     if method == "SOPC-APF":
-        return force_sopc(position, goal, obstacles, SOPC_APF_CONFIG)
+        return force_sopc(position, goal, obstacles, REF5)
     if method == "DIT-APF":
         return force_dit(position, goal, obstacles, state, heading)
     if method == "RV-APF":
-        return M3.RV_APF_step(position, goal, obstacles, RV_APF_CONFIG, state)
+        return M3.ref9_step(position, goal, obstacles, REF9, state)
     if method == "SA-MAPF":
         return force_sa(position, goal, obstacles, context, SA_CFG, state)
     if method == "VRF-APF":
@@ -707,7 +711,7 @@ def simulate_one(task):
     robot = (
         HolonomicRobot3D(start)
         if model == "Holonomic"
-        else SimplifiedBicycle3D(start)
+        else YawPitchNonholonomic3D(start)
     )
     state = make_state(method, geometry, goal_index, model, start_index)
     if method == "DIT-APF":
@@ -760,7 +764,7 @@ def simulate_one(task):
         if trail is not None:
             trail.append(new_position.copy())
 
-        hit = H.cross_opening(
+        hit = P.cross_opening(
             previous,
             new_position,
             context["side"],
@@ -832,7 +836,7 @@ def aggregate(details):
                         ]
                         safe = [item for item in subset if item["safe_success"]]
                         total_steps = sum(item["steps"] for item in subset)
-                        total_force_time = sum(item["force_time"] for item in subset)
+                        total_elapsed = sum(item["elapsed"] for item in subset)
                         rows.append(
                             {
                                 "geometry": geometry,
@@ -855,7 +859,7 @@ def aggregate(details):
                                     else None
                                 ),
                                 "per_step_ms": (
-                                    1000.0 * total_force_time / total_steps
+                                    1000.0 * total_elapsed / total_steps
                                     if total_steps
                                     else None
                                 ),
@@ -870,7 +874,7 @@ def main():
     parser.add_argument("--workers", type=int, default=max(1, min(10, mp.cpu_count() or 1)))
     parser.add_argument(
         "--outdir",
-        default=str(SIM_DIR / "outputs" / "appendix_b"),
+        default=str(SIM_DIR / "outputs" / "three_d_five_methods"),
     )
     parser.add_argument("--resume", action="store_true")
     args = parser.parse_args()

@@ -9,10 +9,10 @@ RV-APF   : Al Jabari et al. rotating-vector APF
 SA-MAPF  : Liu simulated-annealing MAPF with virtual-target and fuzzy adjustment
 VRF-APF  : vector-repulsive-force APF proposed in the manuscript
 
-The experiment uses the same 100 interior starts as the manuscript, a 5 m
-opening, and five deterministic random goals chosen outside the reachable side
-of each opening. Results are generated for both holonomic and simplified
-bicycle kinematics.
+The experiment uses the same 100 interior starts as the manuscript, four
+opening widths (3, 5, 8, and 10 m), and five deterministic exterior goals for
+each enclosure. Results are generated for both holonomic and simplified bicycle
+kinematics.
 """
 
 from __future__ import annotations
@@ -37,15 +37,11 @@ if APF_DIR not in sys.path:
 
 from bicycle_2d import (  # noqa: E402
     Bicycle,
-    DEFAULT,
-    DEFAULT9,
     R_SAFE,
     crosses,
-    dist_point_segments,
     force_proposed,
     force_ref8,
     force_ref12,
-    gap_waypoint,
     hex_geom as bicycle_hex_geom,
     rect_geom as bicycle_rect_geom,
 )
@@ -57,11 +53,15 @@ from bicycle_2d_4methods import (  # noqa: E402
     STEP,
     T_INERTIA,
     detect_lm,
-    DIT_APF_attractive,
-    DIT_APF_inertia,
-    DIT_APF_repulsive,
+    ref11_attractive,
+    ref11_inertia,
+    ref11_repulsive,
     update_coeffs,
 )
+from ref9_method import DEFAULT9, gap_waypoint  # noqa: E402
+from sopc_apf import DEFAULT, dist_point_segments  # noqa: E402
+
+
 GAPS = (3.0, 5.0, 8.0, 10.0)
 N_START = 100
 MAX_STEPS = 3000
@@ -179,10 +179,11 @@ def _sample_goals(walls, polygon, seed):
 
 def _load_starts():
     data_dir = Path(__file__).resolve().parent / "data"
-    with open(data_dir / "appendix_a_rect_starts.json", encoding="utf-8") as fh:
+    with open(data_dir / "mc_random100.json", encoding="utf-8") as fh:
         rect = np.asarray(json.load(fh)["starts"], float)
-    with open(data_dir / "appendix_a_hex_starts.json", encoding="utf-8") as fh:
-        hex_starts = np.asarray(json.load(fh)["starts"], float)
+    with open(data_dir / "hexagon_results.json", encoding="utf-8") as fh:
+        hx = json.load(fh)
+    hex_starts = np.asarray([item["start"] for item in hx["detail"]["3-paper_adaptive"]], float)
     return rect[:N_START], hex_starts[:N_START]
 
 
@@ -450,15 +451,15 @@ def _simulate_one(geometry_key, goal_index, method, model, start_index):
                 if state["virtual"]
                 else obs
             )
-            repulsive, tangential = DIT_APF_repulsive(
+            repulsive, tangential = ref11_repulsive(
                 robot.pos,
                 all_obs,
                 state["k_rep"],
                 state["k_dist"],
                 current_heading,
             )
-            attractive = DIT_APF_attractive(robot.pos, goal, state["k_attr"])
-            inertia = DIT_APF_inertia(
+            attractive = ref11_attractive(robot.pos, goal, state["k_attr"])
+            inertia = ref11_inertia(
                 state["vel_hist"],
                 state["k_inertia"],
                 robot.pos,
@@ -492,18 +493,16 @@ def _simulate_one(geometry_key, goal_index, method, model, start_index):
             trail.append(new_position)
         min_clear = min(min_clear, _clearance(new_position, context))
 
-        hit = crosses(previous, new_position, g1, g2)
-        if hit is not None:
-            break
-        if min_clear < R_SAFE:
-            break
-
         if method == "DIT-APF":
             state["hist_pos"].append(new_position.copy())
             state["hist_head"].append(float(previous_heading))
             state["vel_hist"].append(new_position - previous)
             if len(state["vel_hist"]) > int(T_INERTIA / DT):
                 state["vel_hist"].pop(0)
+
+        hit = crosses(previous, new_position, g1, g2)
+        if hit is not None:
+            break
     elapsed = time.perf_counter() - simulation_start
 
     deviation = None if hit is None else float(np.linalg.norm(hit - mid))
@@ -578,6 +577,210 @@ def _aggregate(detail):
     return rows
 
 
+def _fmt(value, digits, suffix=""):
+    if value is None:
+        return "—"
+    return f"{value:.{digits}f}{suffix}"
+
+
+def _write_docx(rows, output):
+    from docx import Document
+    from docx.enum.section import WD_ORIENT
+    from docx.enum.table import WD_ALIGN_VERTICAL
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    from docx.shared import Cm, Pt
+
+    document = Document()
+    section = document.sections[0]
+    section.orientation = WD_ORIENT.LANDSCAPE
+    section.page_width, section.page_height = section.page_height, section.page_width
+    section.left_margin = Cm(1.5)
+    section.right_margin = Cm(1.5)
+    section.top_margin = Cm(1.5)
+    section.bottom_margin = Cm(1.5)
+
+    styles = document.styles
+    styles["Normal"].font.name = "Times New Roman"
+    styles["Normal"]._element.rPr.rFonts.set(qn("w:eastAsia"), "宋体")
+    styles["Normal"].font.size = Pt(9)
+
+    title = document.add_paragraph()
+    title.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    run = title.add_run("五种U型封闭区逃逸方法的五组外围目标点仿真对比")
+    run.bold = True
+    run.font.size = Pt(16)
+
+    note = document.add_paragraph()
+    note.add_run(
+        "说明：开口宽度分别取 3、5、8、10 m；每种场景使用论文第3节的100个内部随机起点；"
+        "碰撞阈值为0.5 m。每类场景固定5个目标点，目标点按方位角等间隔分布在图形外围，"
+        "同一目标点贯穿四种开口宽度；固定随机种子为 20261023。"
+        "成功穿越指无碰撞穿出开口；平均偏差、"
+        "迭代步数均按成功穿越样本统计；单步耗时按全部仿真步数统计。"
+        "VRF-APF取λ0=0.8、Δλ=0.1、λmin=0.3、停滞窗口W=50步、位移阈值ε=0.1 m；"
+        "DIT-APF采用原文dynamic+tangential+inertial组合；其他方法使用原文或等价复现参数。"
+    )
+
+    abbreviations = document.add_paragraph()
+    abbreviations.add_run(
+        "方法：SOPC-APF—预测碰撞与虚拟目标势场法；"
+        "DIT-APF—动态参数、切向力与惯性力组合方法；"
+        "RV-APF—旋转斥力矢量方法；"
+        "SA-MAPF—虚拟目标、模拟退火与模糊修正方法；"
+        "VRF-APF—本文向量斥力方法。"
+    )
+
+    def set_cell_text(cell, text, bold=False, size=8.5, align=WD_ALIGN_PARAGRAPH.CENTER):
+        cell.text = ""
+        p = cell.paragraphs[0]
+        p.alignment = align
+        p.paragraph_format.space_before = Pt(0)
+        p.paragraph_format.space_after = Pt(0)
+        r = p.add_run(str(text))
+        r.bold = bold
+        r.font.size = Pt(size)
+        r.font.name = "Times New Roman"
+        r._element.rPr.rFonts.set(qn("w:eastAsia"), "宋体")
+        cell.vertical_alignment = WD_ALIGN_VERTICAL.CENTER
+
+    def shade(cell, color="D9EAF7"):
+        tc_pr = cell._tc.get_or_add_tcPr()
+        shd = OxmlElement("w:shd")
+        shd.set(qn("w:fill"), color)
+        tc_pr.append(shd)
+
+    def set_repeat_header(row):
+        tr_pr = row._tr.get_or_add_trPr()
+        tbl_header = OxmlElement("w:tblHeader")
+        tbl_header.set(qn("w:val"), "true")
+        tr_pr.append(tbl_header)
+
+    # Goal-coordinate summary tables. Targets are fixed across opening widths.
+    for geometry_prefix, heading in (("rect", "长方形封闭区"), ("hex", "六边形封闭区")):
+        geometry_key = f"{geometry_prefix}-{int(GAPS[0])}"
+        p = document.add_paragraph()
+        p.paragraph_format.space_before = Pt(8)
+        r = p.add_run(f"{heading}固定外围均匀随机目标点")
+        r.bold = True
+        r.font.size = Pt(11)
+        gt = document.add_table(rows=2, cols=6)
+        gt.style = "Table Grid"
+        for j, text in enumerate(["目标点", "G1", "G2", "G3", "G4", "G5"]):
+            set_cell_text(gt.cell(0, j), text, bold=True)
+            shade(gt.cell(0, j), "E7E6E6")
+        set_cell_text(gt.cell(1, 0), "坐标 (x, y)/m", bold=True)
+        shade(gt.cell(1, 0), "E7E6E6")
+        goals = _DATA[geometry_key]["goals"]
+        for j, goal in enumerate(goals, start=1):
+            set_cell_text(gt.cell(1, j), f"({goal[0]:.2f}, {goal[1]:.2f})")
+
+    table_no = 1
+    for geometry_prefix, geometry_name in (("rect", "长方形封闭区"), ("hex", "六边形封闭区")):
+        representative_key = f"{geometry_prefix}-{int(GAPS[0])}"
+        goals = _DATA[representative_key]["goals"]
+        p = document.add_paragraph()
+        p.paragraph_format.space_before = Pt(10)
+        r = p.add_run(f"{geometry_name}固定目标点、不同开口宽度下的五方法对比")
+        r.bold = True
+        r.font.size = Pt(12)
+
+        for goal_index in range(5):
+            goal = goals[goal_index]
+            cap = document.add_paragraph()
+            cap.alignment = WD_ALIGN_PARAGRAPH.LEFT
+            cap.paragraph_format.space_before = Pt(7)
+            cap.paragraph_format.space_after = Pt(2)
+            rr = cap.add_run(
+                f"表 A{table_no}  {geometry_name}目标点G{goal_index + 1} "
+                f"({goal[0]:.2f}, {goal[1]:.2f}) m下不同开口宽度的五方法对比"
+            )
+            rr.bold = True
+
+            table = document.add_table(rows=2 + len(GAPS) * len(METHODS), cols=12)
+            table.style = "Table Grid"
+            table.autofit = True
+            table.allow_autofit = True
+
+            # Two-level header, following the row structure of Table 5 while
+            # placing the two kinematic models side by side under each metric.
+            table.cell(0, 0).merge(table.cell(1, 0))
+            set_cell_text(table.cell(0, 0), "开口宽度\nGap/m", bold=True)
+            table.cell(0, 1).merge(table.cell(1, 1))
+            set_cell_text(table.cell(0, 1), "方法\nMethod", bold=True)
+            metrics = [
+                "成功穿越\nEscapes/100",
+                "碰撞次数\nCollisions",
+                "平均偏差\nd/m",
+                "迭代步数\nSteps",
+                "单步耗时\nTime/ms",
+            ]
+            for metric_index, text in enumerate(metrics):
+                first, second = 2 + 2 * metric_index, 3 + 2 * metric_index
+                table.cell(0, first).merge(table.cell(0, second))
+                set_cell_text(table.cell(0, first), text, bold=True)
+                set_cell_text(table.cell(1, first), "全向\nHolonomic", bold=True)
+                set_cell_text(table.cell(1, second), "自行车\nBicycle", bold=True)
+            for cell in table.rows[0].cells + table.rows[1].cells:
+                shade(cell)
+            set_repeat_header(table.rows[0])
+            set_repeat_header(table.rows[1])
+
+            for gap_index, gap in enumerate(GAPS):
+                geometry_key = f"{geometry_prefix}-{int(gap)}"
+                first_row = 2 + gap_index * len(METHODS)
+                gap_cell = table.cell(first_row, 0).merge(
+                    table.cell(first_row + len(METHODS) - 1, 0)
+                )
+                set_cell_text(gap_cell, f"{gap:.0f}", bold=True)
+                shade(gap_cell, "F2F2F2")
+                for method_index, method in enumerate(METHODS):
+                    row_index = first_row + method_index
+                    set_cell_text(
+                        table.cell(row_index, 1),
+                        method,
+                        align=WD_ALIGN_PARAGRAPH.LEFT,
+                    )
+                    record_h = next(
+                        item
+                        for item in rows
+                        if item["geometry_key"] == geometry_key
+                        and item["goal_index"] == goal_index
+                        and item["method"] == method
+                        and item["model"] == "Holonomic"
+                    )
+                    record_b = next(
+                        item
+                        for item in rows
+                        if item["geometry_key"] == geometry_key
+                        and item["goal_index"] == goal_index
+                        and item["method"] == method
+                        and item["model"] == "Simplified bicycle"
+                    )
+                    for metric_index in range(5):
+                        if metric_index == 0:
+                            value_h = f"{record_h['success']}/100"
+                            value_b = f"{record_b['success']}/100"
+                        elif metric_index == 1:
+                            value_h = str(record_h["collisions"])
+                            value_b = str(record_b["collisions"])
+                        elif metric_index == 2:
+                            value_h = _fmt(record_h["mean_deviation"], 3)
+                            value_b = _fmt(record_b["mean_deviation"], 3)
+                        elif metric_index == 3:
+                            value_h = _fmt(record_h["mean_steps"], 1)
+                            value_b = _fmt(record_b["mean_steps"], 1)
+                        else:
+                            value_h = _fmt(record_h["per_step_ms"], 4)
+                            value_b = _fmt(record_b["per_step_ms"], 4)
+                        set_cell_text(table.cell(row_index, 2 + 2 * metric_index), value_h)
+                        set_cell_text(table.cell(row_index, 3 + 2 * metric_index), value_b)
+            table_no += 1
+
+    document.save(output)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--n-starts", type=int, default=N_START)
@@ -587,7 +790,7 @@ def main():
         default=str(
             Path(__file__).resolve().parent
             / "outputs"
-            / "appendix_a"
+            / "five_methods_goals_all_gaps"
         ),
     )
     args = parser.parse_args()
@@ -654,6 +857,7 @@ def main():
 
     json_path = os.path.join(args.outdir, "five_methods_goals_results.json")
     csv_path = os.path.join(args.outdir, "five_methods_goals_results.csv")
+    docx_path = os.path.join(args.outdir, "五种方法五组外围目标点仿真对比表.docx")
     with open(json_path, "w", encoding="utf-8") as fh:
         json.dump(
             {
@@ -687,8 +891,10 @@ def main():
         writer = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
         writer.writeheader()
         writer.writerows(rows)
+    _write_docx(rows, docx_path)
     print(json_path, flush=True)
     print(csv_path, flush=True)
+    print(docx_path, flush=True)
 
 
 if __name__ == "__main__":
